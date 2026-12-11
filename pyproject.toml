@@ -1,6 +1,6 @@
 [project]
 name = "hermes-discord-quota"
-version = "0.1.0"
+version = "0.2.0"
 description = "Hermes Agent plugin: per-user Discord spending quotas"
 requires-python = ">=3.11"
 dependencies = []

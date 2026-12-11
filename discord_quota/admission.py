@@ -77,6 +77,7 @@ class AdmissionGate:
         self._ledger = ledger
         self._resolver = resolver
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._artifacts: Any = None
         self._pending: set[asyncio.Future] = set()
         self.gateway: Any = None  # last gateway seen; the mid-turn guard finds agents through it
         self._last_warn = -WARN_INTERVAL_SECONDS
@@ -132,8 +133,11 @@ class AdmissionGate:
         now = self._clock()
         status = evaluate(user_id, config, self._ledger, now)
         if status.admitted:
-            return self._guard(status, user_id, key or f"chan:{getattr(source, 'chat_id', '')}:"
-                               f"{getattr(source, 'thread_id', '')}", source, gateway)
+            res = self._guard(status, user_id, key or f"chan:{getattr(source, 'chat_id', '')}:"
+                              f"{getattr(source, 'thread_id', '')}", source, gateway)
+            if res is None and self._artifacts is not None and key:
+                self._artifacts.observe_dispatch(gateway, source, key)
+            return res
         message = (blocked_reply() if is_blocked(status)
                    else quota_exceeded_reply(status, now, config.timezone))
         self._deliver(gateway, source, message)
@@ -234,13 +238,27 @@ class AdmissionGate:
                 if not mine:
                     del self._inflight[user_id]
 
-    def on_session_end(self, session_id: str = "", **_: Any) -> None:
+    def attach_artifacts(self, artifacts: Any) -> None:
+        """Wire the ArtifactTracker (built after the guard, which needs this gate)."""
+        self._artifacts = artifacts
+
+    def on_session_end(self, session_id: str = "", turn_id: str = "",
+                       interrupted: bool = False, turn_exit_reason: str = "",
+                       completed: bool = False, **_: Any) -> None:
         """Turn end (fires every turn, also interrupted/failed): clear the marker."""
         try:
             if session_id:
                 self._release_session(str(session_id))
         except Exception:
             logger.warning("discord_quota in-flight release failed", exc_info=True)
+        if self._artifacts is not None:
+            self._artifacts.on_session_end(
+                session_id=session_id,
+                turn_id=turn_id,
+                interrupted=interrupted,
+                turn_exit_reason=turn_exit_reason,
+                completed=completed,
+            )
         return None
 
     def _unavailable(self, source: Any, gateway: Any) -> dict:
@@ -296,10 +314,12 @@ class AdmissionGate:
                      sender_id: str = "", **_: Any) -> None:
         try:
             self._resolver.bind_turn(turn_id, platform, sender_id)
+            skey = self._context_session_key()
             if session_id and sender_id:
                 self._resolver.bind_session(platform, sender_id, session_id=session_id)
-                self._attach_session(str(sender_id).strip(), str(session_id),
-                                     self._context_session_key())
+                self._attach_session(str(sender_id).strip(), str(session_id), skey)
+            if self._artifacts is not None and session_id and skey:
+                self._artifacts.bind_turn(session_id, turn_id, skey)
         except Exception:
             logger.warning("discord_quota bind_turn failed", exc_info=True)
         return None
@@ -308,6 +328,8 @@ class AdmissionGate:
                        parent_turn_id: str = "", **_: Any) -> None:
         try:
             self._resolver.bind_child(child_session_id, parent_session_id, parent_turn_id)
+            if self._artifacts is not None:
+                self._artifacts.bind_child(child_session_id, parent_session_id, parent_turn_id)
         except Exception:
             logger.warning("discord_quota bind_child failed", exc_info=True)
         return None

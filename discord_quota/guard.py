@@ -60,6 +60,7 @@ class MidTurnGuard:
         self._lock = threading.Lock()
         self._exhausted_users: set[str] = set()
         self._interrupted: "OrderedDict[tuple, bool]" = OrderedDict()
+        self._interrupted_sessions: "OrderedDict[str, bool]" = OrderedDict()
 
     # -- state ------------------------------------------------------------
     def is_exhausted(self, user_id: str) -> bool:
@@ -126,11 +127,25 @@ class MidTurnGuard:
         except Exception:
             logger.warning("discord_quota: hard interrupt failed", exc_info=True)
             return
-        if key is not None:  # only a successful interrupt consumes the once-per-turn key
-            with self._lock:
+        with self._lock:
+            if key is not None:  # only a successful interrupt consumes the once-per-turn key
                 self._interrupted[key] = True
                 while len(self._interrupted) > _MAX_TURNS:
                     self._interrupted.popitem(last=False)
+            elif session_id:
+                self._interrupted_sessions[str(session_id)] = True
+                while len(self._interrupted_sessions) > _MAX_TURNS:
+                    self._interrupted_sessions.popitem(last=False)
+
+    def consume_interrupted(self, session_id: str, turn_id: str | None = None) -> bool:
+        sid = str(session_id or "")
+        with self._lock:
+            hit = False
+            if turn_id:
+                hit = self._interrupted.pop((sid, turn_id), False)
+            if sid and self._interrupted_sessions.pop(sid, False):
+                hit = True
+            return hit
 
     def _find_agent(self, session_id: str) -> Any:
         gateway = self._gateway()

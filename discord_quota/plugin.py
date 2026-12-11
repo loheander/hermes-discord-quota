@@ -32,6 +32,7 @@ def _ttl_config_getter(loader: Any, ttl: float = CONFIG_TTL_SECONDS, clock: Any 
 def register(ctx: Any) -> None:
     """Called once by Hermes with a ``PluginContext``."""
     from .admission import AdmissionGate
+    from .artifacts import ArtifactTracker
     from .cli import CLI_DESCRIPTION, AdminCli
     from .command import DESCRIPTION, QuotaCommand
     from .config import load_config
@@ -52,12 +53,15 @@ def register(ctx: Any) -> None:
     resolver = UserResolver()
     gate = AdmissionGate(getter, ledger, resolver)
     guard = MidTurnGuard(getter, ledger, resolver, gateway_getter=lambda: gate.gateway)
+    artifacts = ArtifactTracker(getter, ledger, resolver, guard=guard)
+    gate.attach_artifacts(artifacts)
     recorder = SpendRecorder(ledger, resolver, after_record=guard.after_record, config_getter=getter)
     ctx.register_hook("pre_gateway_dispatch", gate.pre_gateway_dispatch)
     ctx.register_hook("pre_llm_call", gate.pre_llm_call)
     ctx.register_hook("subagent_start", gate.subagent_start)
     ctx.register_hook("on_session_end", gate.on_session_end)
     ctx.register_hook("post_api_request", recorder.post_api_request)
+    ctx.register_hook("post_tool_call", artifacts.post_tool_call)
     ctx.register_hook("post_tool_call", MediaSpendRecorder(ledger, resolver, after_record=guard.after_record, config_getter=getter).post_tool_call)
     ctx.register_hook("subagent_stop", SubagentAccountant(ledger, resolver, after_record=guard.after_record, config_getter=getter).subagent_stop)
     ctx.register_hook("pre_tool_call", guard.pre_tool_call)
